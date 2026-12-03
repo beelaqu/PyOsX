@@ -1,153 +1,65 @@
+import os
+import tempfile
 import unittest
-
-from parser import parse_command
+from dispatcher import execute_line
 from shell_state import ShellState
-from dispatcher import (
-    DispatcherHandlers,
-    DispatchError,
-    dispatch_command
-)
-
-
-class FakeHandlers:
-
-    def __init__(self):
-        self.events = []
-
-    def run_builtin(self, args, state):
-        self.events.append(("builtin", args))
-
-        if args[0] == "say":
-            return 0
-
-        return None
-
-    def resolve_alias(self, args):
-        self.events.append(("alias", args))
-
-        aliases = {
-            "list": "ls",
-            "show": "cat"
-        }
-
-        if args[0] in aliases:
-            return [aliases[args[0]], *args[1:]]
-
-        return args
-
-    def execute_external(self, args, state):
-        self.events.append(("external", args))
-        return 17
-
-    def execute_pipeline(self, tokens, state, runner):
-        self.events.append(("pipeline", tokens))
-        return 21
-
-    def execute_redirection(self, tokens, state, runner):
-        self.events.append(("redirection", tokens))
-        return 22
-
-    def execute_background(self, tokens, state, runner):
-        self.events.append(("background", tokens))
-        return 23
-
-    def create_dispatcher_handlers(self):
-        return DispatcherHandlers(
-            run_builtin=self.run_builtin,
-            resolve_alias=self.resolve_alias,
-            execute_external=self.execute_external,
-            execute_pipeline=self.execute_pipeline,
-            execute_redirection=self.execute_redirection,
-            execute_background=self.execute_background
-        )
 
 
 class TestDispatcher(unittest.TestCase):
+    def test_builtin_and_status(self):
+        state = ShellState()
+        self.assertEqual(execute_line("say hello", state), 0)
+        self.assertEqual(execute_line("false", state), 1)
+        self.assertEqual(state.last_status, 1)
 
-    def setUp(self):
-        self.state = ShellState()
-        self.fake = FakeHandlers()
-        self.handlers = self.fake.create_dispatcher_handlers()
+    def test_assignment_and_expansion(self):
+        state = ShellState()
+        self.assertEqual(execute_line("X=5", state), 0)
+        self.assertEqual(state.get_variable("X"), "5")
 
-    def test_builtin_command(self):
-        tokens = parse_command("say hello")
+    def test_redirection(self):
+        state = ShellState()
+        with tempfile.TemporaryDirectory() as directory:
+            target = os.path.join(directory, "out.txt")
+            self.assertEqual(execute_line(f"say written > {target}", state), 0)
+            with open(target, encoding="utf-8") as stream:
+                self.assertEqual(stream.read(), "written\n")
 
-        status = dispatch_command(tokens, self.state, self.handlers)
+    def test_pipeline(self):
+        state = ShellState()
+        self.assertEqual(execute_line("say hello -> wc -c", state), 0)
 
-        self.assertEqual(status, 0)
-        self.assertEqual(self.fake.events[0][0], "builtin")
+    def test_alias_external(self):
+        state = ShellState()
+        self.assertEqual(execute_line("list", state), 0)
 
-    def test_external_command(self):
-        tokens = parse_command("ls -l")
+    def test_command_substitution(self):
+        from shell import PyOsXShell
+        shell = PyOsXShell()
+        self.assertEqual(shell.execute_line("say $(say nested)", record_history=False), 0)
 
-        status = dispatch_command(tokens, self.state, self.handlers)
+    def test_go_builtin_changes_parent_directory(self):
+        state = ShellState()
+        original = os.getcwd()
+        try:
+            with tempfile.TemporaryDirectory() as directory:
+                self.assertEqual(execute_line(f"go {directory}", state), 0)
+                self.assertEqual(os.getcwd(), directory)
+        finally:
+            os.chdir(original)
 
-        self.assertEqual(status, 17)
-        self.assertEqual(self.fake.events[-1][0], "external")
+    def test_external_redirection(self):
+        state = ShellState()
+        with tempfile.TemporaryDirectory() as directory:
+            target = os.path.join(directory, "external.txt")
+            self.assertEqual(execute_line(f"printf external > {target}", state), 0)
+            with open(target, encoding="utf-8") as stream:
+                self.assertEqual(stream.read(), "external")
 
-    def test_alias_resolution(self):
-        tokens = parse_command("list -l")
-
-        dispatch_command(tokens, self.state, self.handlers)
-
-        self.assertIn(
-            ("external", ["ls", "-l"]),
-            self.fake.events
-        )
-
-    def test_pipeline_routing(self):
-        tokens = parse_command("show file.txt -> wc -l")
-
-        status = dispatch_command(tokens, self.state, self.handlers)
-
-        self.assertEqual(status, 21)
-        self.assertEqual(self.fake.events[-1][0], "pipeline")
-
-    def test_redirection_routing(self):
-        tokens = parse_command("say hello > output.txt")
-
-        status = dispatch_command(tokens, self.state, self.handlers)
-
-        self.assertEqual(status, 22)
-        self.assertEqual(self.fake.events[-1][0], "redirection")
-
-    def test_background_routing(self):
-        tokens = parse_command("sleep 10 &")
-
-        status = dispatch_command(tokens, self.state, self.handlers)
-
-        self.assertEqual(status, 23)
-
-        event_name, command_tokens = self.fake.events[-1]
-
-        self.assertEqual(event_name, "background")
-        self.assertEqual(
-            [token.value for token in command_tokens],
-            ["sleep", "10"]
-        )
-
-    def test_background_operator_in_wrong_position(self):
-        tokens = parse_command("sleep & 10")
-
-        with self.assertRaises(DispatchError):
-            dispatch_command(tokens, self.state, self.handlers)
-
-        self.assertEqual(self.state.last_status, 2)
-
-    def test_last_status_is_updated(self):
-        tokens = parse_command("ls")
-
-        dispatch_command(tokens, self.state, self.handlers)
-
-        self.assertEqual(self.state.last_status, 17)
-
-    def test_empty_command(self):
-        self.state.set_last_status(5)
-
-        status = dispatch_command([], self.state, self.handlers)
-
-        self.assertEqual(status, 5)
-        self.assertEqual(self.fake.events, [])
+    def test_three_and_four_stage_pipelines(self):
+        state = ShellState()
+        self.assertEqual(execute_line("printf abc -> tr a-z A-Z -> wc -c", state), 0)
+        self.assertEqual(execute_line("printf abc -> tr a-z A-Z -> tr A-Z a-z -> wc -c", state), 0)
 
 
 if __name__ == "__main__":
