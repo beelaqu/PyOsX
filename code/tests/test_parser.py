@@ -1,92 +1,47 @@
 import unittest
-
-from parser import Token, ParseError, parse_command, to_argv
+from parser import ParseError, parse_command, tokenize
 
 
 class TestParser(unittest.TestCase):
-
-    def values(self, command):
-        return [
-            (token.kind, token.value)
-            for token in parse_command(command)
-        ]
-
     def test_simple_command(self):
-        self.assertEqual(
-            to_argv(parse_command("ls -l /home")),
-            ["ls", "-l", "/home"]
-        )
+        parsed = parse_command("say hello")
+        self.assertEqual([w.value for w in parsed.commands[0].argv], ["say", "hello"])
 
-    def test_double_quotes(self):
-        self.assertEqual(
-            to_argv(parse_command('say "hello world"')),
-            ["say", "hello world"]
-        )
+    def test_quotes_keep_spaces(self):
+        parsed = parse_command('say "hello world"')
+        self.assertEqual([w.value for w in parsed.commands[0].argv], ["say", "hello world"])
 
-    def test_single_quotes(self):
-        self.assertEqual(
-            to_argv(parse_command("say 'hello world'")),
-            ["say", "hello world"]
-        )
+    def test_single_quotes_disable_expansion(self):
+        word = parse_command("say '$HOME'").commands[0].argv[1]
+        self.assertEqual(word.parts, (("$HOME", False),))
 
-    def test_custom_pipe(self):
-        self.assertEqual(
-            self.values("show file.txt->wc -l"),
-            [
-                ("WORD", "show"),
-                ("WORD", "file.txt"),
-                ("OPERATOR", "->"),
-                ("WORD", "wc"),
-                ("WORD", "-l")
-            ]
-        )
+    def test_pipe(self):
+        parsed = parse_command("say hi -> wc -c")
+        self.assertEqual(len(parsed.commands), 2)
 
     def test_redirections(self):
-        self.assertEqual(
-            self.values("say hello >> output.txt"),
-            [
-                ("WORD", "say"),
-                ("WORD", "hello"),
-                ("OPERATOR", ">>"),
-                ("WORD", "output.txt")
-            ]
-        )
+        parsed = parse_command("say hi > out.txt >> log.txt < in.txt")
+        self.assertEqual([r.operator for r in parsed.commands[0].redirections], [">", ">>", "<"])
 
     def test_background(self):
-        self.assertEqual(
-            self.values("sleep 5 &"),
-            [
-                ("WORD", "sleep"),
-                ("WORD", "5"),
-                ("OPERATOR", "&")
-            ]
-        )
+        self.assertTrue(parse_command("sleep 1 &").background)
 
-    def test_quoted_operator_is_a_word(self):
-        self.assertEqual(
-            self.values('say "->"'),
-            [
-                ("WORD", "say"),
-                ("WORD", "->")
-            ]
-        )
+    def test_pipe_operator_inside_substitution_is_word(self):
+        parsed = parse_command("say $(say hi -> wc -c)")
+        self.assertEqual(len(parsed.commands), 1)
+        self.assertIn("->", parsed.commands[0].argv[1].value)
 
-    def test_empty_command(self):
-        self.assertEqual(parse_command(""), [])
+    def test_bad_background_position(self):
+        with self.assertRaises(ParseError):
+            parse_command("sleep & 1")
 
     def test_unclosed_quote(self):
         with self.assertRaises(ParseError):
-            parse_command('say "hello')
+            tokenize("say 'missing")
 
-    def test_wrong_pipe_operator(self):
+    def test_missing_redirection_target(self):
         with self.assertRaises(ParseError):
-            parse_command("show file.txt | wc -l")
-
-    def test_to_argv_rejects_operators(self):
-        tokens = parse_command("sleep 5 &")
-
-        with self.assertRaises(ParseError):
-            to_argv(tokens)
+            parse_command("say hello >")
 
 
 if __name__ == "__main__":
