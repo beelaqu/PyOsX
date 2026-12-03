@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-
-from shell import shell_loop
-
+"""Executable launcher for PyOsX."""
+from main import main
 
 if __name__ == "__main__":
-    shell_loop()
+    raise SystemExit(main())

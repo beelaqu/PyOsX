@@ -1,156 +1,237 @@
-import shlex
+"""Small shell lexer/parser. Operators are recognized only outside quotes."""
+from __future__ import annotations
+
 from dataclasses import dataclass
+
+
+class ParseError(ValueError):
+    """Raised when a command line has invalid shell syntax."""
+
+
+@dataclass(frozen=True)
+class Word:
+    value: str
+    # Each pair is (text, should_expand). Single-quoted pieces are not expanded.
+    parts: tuple[tuple[str, bool], ...]
 
 
 @dataclass(frozen=True)
 class Token:
-    """Represents one word or operator in a command."""
-
     kind: str
-    value: str
+    value: str = ""
+    word: Word | None = None
 
 
-class ParseError(ValueError):
-    """Raised when a command contains invalid syntax."""
+@dataclass(frozen=True)
+class Redirection:
+    operator: str
+    target: Word
 
 
-def _emit_word(raw_chars, tokens):
-    """Convert a raw word into a decoded WORD token."""
-
-    if not raw_chars:
-        return
-
-    raw_word = "".join(raw_chars)
-
-    try:
-        parts = shlex.split(raw_word, comments=False, posix=True)
-    except ValueError as error:
-        raise ParseError(str(error)) from error
-
-    if len(parts) != 1:
-        raise ParseError(f"Invalid command token: {raw_word!r}")
-
-    tokens.append(Token("WORD", parts[0]))
-    raw_chars.clear()
+@dataclass(frozen=True)
+class Command:
+    argv: tuple[Word, ...]
+    redirections: tuple[Redirection, ...] = ()
 
 
-def parse_command(line):
-    """
-    Tokenize a command line.
+@dataclass(frozen=True)
+class ParsedLine:
+    commands: tuple[Command, ...]
+    background: bool = False
 
-    Returns a list of Token objects.
-    Recognizes words, quotes, and PyOsX operators.
-    """
 
-    if not isinstance(line, str):
-        raise TypeError("Command must be a string.")
+def tokenize(line: str) -> list[Token]:
+    tokens: list[Token] = []
+    parts: list[tuple[str, bool]] = []
+    buffer: list[str] = []
+    quote: str | None = None
+    word_started = False
+    expand_piece = True
 
-    tokens = []
-    raw_chars = []
+    def flush_piece() -> None:
+        nonlocal buffer
+        if buffer:
+            parts.append(("".join(buffer), expand_piece))
+            buffer = []
 
-    quote = None
-    index = 0
+    def flush_word() -> None:
+        nonlocal parts, word_started
+        flush_piece()
+        if word_started:
+            value = "".join(piece for piece, _ in parts)
+            word = Word(value=value, parts=tuple(parts))
+            tokens.append(Token("WORD", value, word))
+            parts = []
+            word_started = False
 
-    while index < len(line):
-        char = line[index]
-
-        # Inside single quotes: everything is literal
+    i = 0
+    while i < len(line):
+        ch = line[i]
         if quote == "'":
-            raw_chars.append(char)
-
-            if char == "'":
+            if ch == "'":
+                flush_piece()
                 quote = None
-
-            index += 1
+                expand_piece = True
+            else:
+                buffer.append(ch)
+            word_started = True
+            i += 1
             continue
 
-        # Inside double quotes
         if quote == '"':
-            if char == "\\" and index + 1 < len(line):
-                raw_chars.extend([char, line[index + 1]])
-                index += 2
+            if ch == '"':
+                flush_piece()
+                quote = None
+                expand_piece = True
+                i += 1
+                continue
+            if ch == "\\" and i + 1 < len(line) and line[i + 1] in '\\"$`':
+                buffer.append(line[i + 1])
+                word_started = True
+                i += 2
+                continue
+            buffer.append(ch)
+            word_started = True
+            i += 1
+            continue
+
+        # Outside quotes.
+        if ch in " \t\r\n":
+            flush_word()
+            i += 1
+            continue
+        if ch in "'\"":
+            word_started = True
+            quote = ch
+            expand_piece = ch != "'"
+            i += 1
+            continue
+        if ch == "\\":
+            if i + 1 >= len(line):
+                raise ParseError("trailing escape character")
+            buffer.append(line[i + 1])
+            word_started = True
+            i += 2
+            continue
+
+        # A command substitution is one shell word even when its inner command
+        # contains spaces or operators such as -> and >.
+        if line.startswith("$(", i):
+            start = i
+            depth = 1
+            inner_quote = None
+            escaped = False
+            j = i + 2
+            while j < len(line):
+                current = line[j]
+                if escaped:
+                    escaped = False
+                elif current == "\\" and inner_quote != "'":
+                    escaped = True
+                elif inner_quote:
+                    if current == inner_quote:
+                        inner_quote = None
+                elif current in "'\"":
+                    inner_quote = current
+                elif current == "(":
+                    depth += 1
+                elif current == ")":
+                    depth -= 1
+                    if depth == 0:
+                        j += 1
+                        break
+                j += 1
+            buffer.append(line[start:j])
+            word_started = True
+            i = j
+            continue
+        if ch == "`":
+            end = line.find("`", i + 1)
+            if end >= 0:
+                buffer.append(line[i:end + 1])
+                word_started = True
+                i = end + 1
                 continue
 
-            raw_chars.append(char)
+        operator = None
+        if line.startswith("->", i):
+            operator = "PIPE"
+        elif line.startswith(">>", i):
+            operator = "APPEND"
+        elif ch == ">":
+            operator = "OUT"
+        elif ch == "<":
+            operator = "IN"
+        elif ch == "&":
+            operator = "BACKGROUND"
 
-            if char == '"':
-                quote = None
-
-            index += 1
+        if operator:
+            flush_word()
+            token_value = {"PIPE": "->", "APPEND": ">>", "OUT": ">", "IN": "<", "BACKGROUND": "&"}[operator]
+            tokens.append(Token(operator, token_value))
+            i += len(token_value)
             continue
 
-        # Handle escaped characters outside quotes
-        if char == "\\":
-            if index + 1 >= len(line):
-                raise ParseError("Trailing escape character.")
+        buffer.append(ch)
+        word_started = True
+        i += 1
 
-            raw_chars.extend([char, line[index + 1]])
-            index += 2
-            continue
-
-        # Start a quoted word
-        if char in ("'", '"'):
-            raw_chars.append(char)
-            quote = char
-            index += 1
-            continue
-
-        # Recognize the custom pipe operator
-        if line.startswith("->", index):
-            _emit_word(raw_chars, tokens)
-            tokens.append(Token("OPERATOR", "->"))
-            index += 2
-            continue
-
-        # Recognize append redirection before output redirection
-        if line.startswith(">>", index):
-            _emit_word(raw_chars, tokens)
-            tokens.append(Token("OPERATOR", ">>"))
-            index += 2
-            continue
-
-        # Recognize individual operators
-        if char in (">", "<", "&"):
-            _emit_word(raw_chars, tokens)
-            tokens.append(Token("OPERATOR", char))
-            index += 1
-            continue
-
-        # The project uses -> instead of |
-        if char == "|":
-            raise ParseError("Use '->' instead of '|' for pipes.")
-
-        # Whitespace separates words
-        if char.isspace():
-            _emit_word(raw_chars, tokens)
-            index += 1
-            continue
-
-        # Regular character
-        raw_chars.append(char)
-        index += 1
-
-    # Check for an unclosed quote
     if quote is not None:
-        raise ParseError("Unclosed quotation mark.")
-
-    # Add the final word
-    _emit_word(raw_chars, tokens)
-
+        raise ParseError("unclosed quote")
+    flush_word()
     return tokens
 
 
-def to_argv(tokens):
-    """
-    Convert a simple command's WORD tokens into an argument list.
+def parse_command(line: str) -> ParsedLine:
+    tokens = tokenize(line)
+    if not tokens:
+        return ParsedLine(())
 
-    Raises ParseError if operators are still present.
-    """
+    background = False
+    if tokens[-1].kind == "BACKGROUND":
+        background = True
+        tokens = tokens[:-1]
+    if any(token.kind == "BACKGROUND" for token in tokens):
+        raise ParseError("'&' is only valid at the end of a command")
+    if not tokens:
+        raise ParseError("background operator has no command")
 
-    if any(token.kind != "WORD" for token in tokens):
-        raise ParseError(
-            "This command contains operators that are not "
-            "executed yet."
-        )
+    stages: list[list[Token]] = [[]]
+    for token in tokens:
+        if token.kind == "PIPE":
+            if not stages[-1]:
+                raise ParseError("empty command before or after '->'")
+            stages.append([])
+        else:
+            stages[-1].append(token)
+    if not stages[-1]:
+        raise ParseError("empty command before or after '->'")
 
-    return [token.value for token in tokens]
+    commands: list[Command] = []
+    for stage in stages:
+        argv: list[Word] = []
+        redirections: list[Redirection] = []
+        i = 0
+        while i < len(stage):
+            token = stage[i]
+            if token.kind in {"OUT", "APPEND", "IN"}:
+                if i + 1 >= len(stage) or stage[i + 1].kind != "WORD":
+                    raise ParseError(f"missing filename after {token.value}")
+                target = stage[i + 1].word
+                assert target is not None
+                redirections.append(Redirection(token.value, target))
+                i += 2
+            elif token.kind == "WORD":
+                assert token.word is not None
+                argv.append(token.word)
+                i += 1
+            else:
+                raise ParseError(f"unexpected operator {token.value}")
+        if not argv:
+            raise ParseError("redirection without a command")
+        commands.append(Command(tuple(argv), tuple(redirections)))
+    return ParsedLine(tuple(commands), background)
+
+
+# A descriptive alias used by some tests and teaching material.
+parse_line = parse_command

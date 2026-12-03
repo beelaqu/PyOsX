@@ -1,81 +1,57 @@
-import os
+"""Waiting and reaping child processes without blocking the shell."""
+from __future__ import annotations
 
+import os
+import signal
 from shell_state import ShellState
 
 
 def decode_wait_status(wait_status: int) -> int:
-    """
-    Convert an operating-system wait status into a shell exit status.
-    """
-
-    if os.WIFEXITED(wait_status):
-        return os.WEXITSTATUS(wait_status)
-
-    if os.WIFSIGNALED(wait_status):
-        return 128 + os.WTERMSIG(wait_status)
-
-    return 1
+    """Return a conventional shell status (128 + signal for signal deaths)."""
+    code = os.waitstatus_to_exitcode(wait_status)
+    return 128 + (-code) if code < 0 else code
 
 
 def wait_for_process(pid: int) -> int:
-    """
-    Wait for a specific child process to finish.
-
-    Returns its shell-style exit status.
-    """
-
     while True:
         try:
-            waited_pid, wait_status = os.waitpid(pid, 0)
-
-            if waited_pid == pid:
-                return decode_wait_status(wait_status)
-
+            _, status = os.waitpid(pid, 0)
+            return decode_wait_status(status)
         except InterruptedError:
-            # Retry if the system call was interrupted.
             continue
 
 
 def reap_background_jobs(state: ShellState) -> list[tuple[int, str, int]]:
-    """
-    Check registered background jobs without blocking.
-
-    Completed children are collected and removed from the
-    active background_jobs dictionary.
-
-    Returns a list of newly completed jobs.
-    """
-
-    completed = []
-
-    # Use a snapshot because jobs may be removed during iteration.
+    completed: list[tuple[int, str, int]] = []
     for pid, command in list(state.background_jobs.items()):
-
         try:
-            waited_pid, wait_status = os.waitpid(pid, os.WNOHANG)
-
+            finished_pid, status = os.waitpid(pid, os.WNOHANG)
+        except ChildProcessError:
+            finished_pid, status = pid, 0
         except InterruptedError:
             continue
-
-        except ChildProcessError:
-            # Another part of the program already collected this child.
+        if finished_pid:
+            exit_status = decode_wait_status(status)
             state.remove_background_job(pid)
-            continue
-
-        except OSError:
-            continue
-
-        # A result of zero means the child is still running.
-        if waited_pid == 0:
-            continue
-
-        exit_status = decode_wait_status(wait_status)
-
-        state.remove_background_job(pid)
-
-        job_result = (pid, command, exit_status)
-
-        state.completed_jobs.append(job_result)
-        completed.append(job_result)
-
+            record = (pid, command, exit_status)
+            state.completed_jobs.append(record)
+            completed.append(record)
     return completed
+
+
+def install_signal_handlers(state: ShellState) -> None:
+    """Keep the interactive shell alive on Ctrl+C and reap only registered jobs."""
+    try:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    except ValueError:
+        pass
+
+    def on_sigchld(_signum, _frame):
+        # Only known background PIDs are reaped. Foreground waitpid calls retain
+        # ownership of their own children and cannot race with this handler.
+        reap_background_jobs(state)
+
+    try:
+        signal.signal(signal.SIGCHLD, on_sigchld)
+    except ValueError:
+        pass
