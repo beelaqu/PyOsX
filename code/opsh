@@ -1,0 +1,6 @@
+#!/usr/bin/env python3
+"""Compatibility launcher using the project brief's historical name."""
+from main import main
+
+if __name__ == "__main__":
+    raise SystemExit(main())

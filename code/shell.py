@@ -1,46 +1,114 @@
-from parser import ParseError, parse_command
+"""Interactive PyOsX shell and command-substitution capture."""
+from __future__ import annotations
+
+import os
+import signal
+import sys
+
+from completion import install_completion
+from config import PROMPT, RC_PATH
+from dispatcher import execute_line as dispatch_line
+from history import load_history, save_history
+from process_manager import install_signal_handlers, reap_background_jobs
+from script_runner import run_script_file
 from shell_state import ShellState
 
 
-def shell_loop():
-    """Main interactive loop of PyOsX."""
-
-    # Create one shared state for the shell session
-    state = ShellState()
-
-    print("Welcome to PyOsX!")
-    print("Type Ctrl+D to exit.")
-
-    while state.running:
+class PyOsXShell:
+    def __init__(self):
+        self.state = ShellState()
+        install_signal_handlers(self.state)
+        load_history()
         try:
-            command = input("pyosx> ")
+            import readline
+            for index in range(1, readline.get_current_history_length() + 1):
+                item = readline.get_history_item(index)
+                if item:
+                    self.state.command_history.append(item)
+        except ImportError:
+            pass
+        install_completion()
 
-            if not command.strip():
-                continue
+    def execute_line(self, line: str, record_history: bool = True) -> int:
+        stripped = line.strip()
+        if not stripped:
+            return self.state.last_status
+        if record_history:
+            self.state.command_history.append(stripped)
+        return dispatch_line(stripped, self.state, command_runner=self.capture_command)
 
-            # Store the command in the current session history
-            state.command_history.append(command)
+    def capture_command(self, command: str) -> str:
+        """Run a command in a child, capture stdout, and return its text."""
+        # Do not let buffered parent output be duplicated into the capture pipe.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        read_fd, write_fd = os.pipe()
+        try:
+            pid = os.fork()
+        except OSError:
+            os.close(read_fd)
+            os.close(write_fd)
+            return ""
 
+        if pid == 0:
             try:
-                tokens = parse_command(command)
+                os.close(read_fd)
+                os.dup2(write_fd, 1)
+                os.close(write_fd)
+                signal.signal(signal.SIGINT, signal.SIG_DFL)
+                status = self.execute_line(command, record_history=False)
+                sys.stdout.flush()
+                sys.stderr.flush()
+                os._exit(status & 0xFF)
+            except BaseException:
+                os._exit(1)
 
-                if not tokens:
-                    continue
+        os.close(write_fd)
+        chunks: list[bytes] = []
+        try:
+            while True:
+                chunk = os.read(read_fd, 65536)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+        finally:
+            os.close(read_fd)
+        try:
+            os.waitpid(pid, 0)
+        except ChildProcessError:
+            pass
+        return b"".join(chunks).decode("utf-8", errors="replace").rstrip("\n")
 
-                # Temporary output while execution is not integrated
-                print(
-                    "Parsed tokens:",
-                    [(token.kind, token.value) for token in tokens]
-                )
+    def load_rc_file(self) -> None:
+        if not os.path.isfile(RC_PATH):
+            return
+        try:
+            with open(RC_PATH, "r", encoding="utf-8") as rc_file:
+                for line in rc_file:
+                    stripped = line.strip()
+                    if stripped and not stripped.startswith("#"):
+                        self.execute_line(stripped, record_history=False)
+        except OSError as error:
+            print(f"pyosx: cannot read {RC_PATH}: {error}", file=sys.stderr)
 
-            except ParseError as error:
-                state.set_last_status(2)
-                print(f"pyosx: syntax error: {error}")
+    def run_interactive(self) -> int:
+        self.load_rc_file()
+        while not self.state.exit_requested:
+            reap_background_jobs(self.state)
+            try:
+                line = input(PROMPT)
+            except EOFError:
+                print()
+                break
+            except KeyboardInterrupt:
+                print()
+                continue
+            self.execute_line(line)
+        save_history()
+        return self.state.exit_status if self.state.exit_requested else self.state.last_status
 
-        except KeyboardInterrupt:
-            state.set_last_status(130)
-            print("\nUse Ctrl+D to exit.")
-
-        except EOFError:
-            state.running = False
-            print("\nGoodbye!")
+    def run_script(self, path: str) -> int:
+        self.load_rc_file()
+        status = run_script_file(path, self.execute_line, self.state, self.capture_command)
+        save_history()
+        return self.state.exit_status if self.state.exit_requested else status

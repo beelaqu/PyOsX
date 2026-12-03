@@ -1,177 +1,102 @@
-import os
-import sys
+"""Built-in commands executed by the shell process."""
+from __future__ import annotations
 
+import os
+import shlex
 from shell_state import ShellState
 
-
-BUILTIN_NAMES = {
-    "go",
-    "quit",
-    "path",
-    "say",
-    "info",
-    "past",
-    "osinfo",
-    "export",
-}
-
-
-def _error(message: str) -> None:
-    """Print a PyOsX error to standard error."""
-    print(f"pyosx: {message}", file=sys.stderr)
-
-
-def builtin_path(args: list[str], state: ShellState) -> int:
-    """Print the current working directory."""
-    print(os.getcwd())
-    return 0
-
-
-def builtin_quit(args: list[str], state: ShellState) -> int:
-    """Stop the interactive shell."""
-
-    if len(args) > 1:
-        _error("usage: quit [status]")
-        return 2
-
-    status = 0
-
-    if args:
-        try:
-            status = int(args[0])
-            if not 0 <= status <= 255:
-                raise ValueError
-        except ValueError:
-            _error("quit: status must be an integer between 0 and 255")
-            return 2
-
-    state.running = False
-    return status
-
-
-def builtin_go(args: list[str], state: ShellState) -> int:
-    """Change the shell's current working directory."""
-
-    if len(args) > 1:
-        _error("usage: go [directory]")
-        return 2
-
-    if args:
-        destination = args[0]
-    else:
-        destination = state.get_variable("HOME") or os.path.expanduser("~")
-
-    destination = os.path.expanduser(destination)
-
-    old_directory = os.getcwd()
-
-    try:
-        os.chdir(destination)
-    except OSError as error:
-        _error(f"go: {error}")
-        return 1
-
-    new_directory = os.getcwd()
-
-    state.set_variable("OLDPWD", old_directory)
-    state.set_variable("PWD", new_directory)
-
-    return 0
-
-
-def builtin_say(args: list[str], state: ShellState) -> int:
-    """Print the supplied arguments."""
-    print(" ".join(args))
-    return 0
-
-
-def builtin_info(args: list[str], state: ShellState) -> int:
-    """Display available builtins and aliases."""
-
-    print("BUILTINS:")
-    for name in sorted(BUILTIN_NAMES):
-        print(f"  {name}")
-
-    print("\nALIASES:")
-    print("  list    -> ls")
-    print("  show    -> cat")
-    print("  copy    -> cp")
-    print("  move    -> mv")
-    print("  del     -> rm")
-    print("  newdir  -> mkdir")
-    print("  newfile -> touch")
-
-    return 0
-
-
-def builtin_osinfo(args: list[str], state: ShellState) -> int:
-    """Display the required course information."""
-    print("Systèmes d'Exploitation -- UIR/ESIN")
-    return 0
-
-
-def builtin_past(args: list[str], state: ShellState) -> int:
-    """Display commands recorded during the current session."""
-
-    for index, command in enumerate(state.command_history, start=1):
-        print(f"{index}  {command}")
-
-    return 0
-
-
-def builtin_export(args: list[str], state: ShellState) -> int:
-    """Export one or more shell variables."""
-
-    if not args:
-        _error("usage: export NAME[=VALUE] ...")
-        return 2
-
-    try:
-        for item in args:
-            if "=" in item:
-                name, value = item.split("=", 1)
-                state.set_variable(name, value, export=True)
-            else:
-                state.export_variable(item)
-
-    except ValueError as error:
-        _error(f"export: {error}")
-        return 1
-
-    return 0
+BUILTIN_NAMES = {"go", "quit", "path", "say", "info", "past", "osinfo", "export", "jobs"}
 
 
 def run_builtin(args: list[str], state: ShellState) -> int | None:
-    """
-    Execute a builtin command.
-
-    args includes the command name at index 0.
-
-    Returns:
-        int: command exit status if recognized.
-        None: if the command is not a builtin.
-    """
-
+    """Run a builtin. Return None when args[0] is not a builtin."""
     if not args:
-        return None
+        return 0
+    name, rest = args[0], args[1:]
 
-    command = args[0]
-    operands = args[1:]
+    if name == "go":
+        destination = rest[0] if rest else os.environ.get("HOME", ".")
+        if len(rest) > 1:
+            print("pyosx: go: too many arguments", file=__import__("sys").stderr)
+            return 2
+        try:
+            os.chdir(os.path.expanduser(destination))
+            return 0
+        except OSError as error:
+            print(f"pyosx: go: {error}", file=__import__("sys").stderr)
+            return 1
 
-    builtins = {
-        "path": builtin_path,
-        "quit": builtin_quit,
-        "go": builtin_go,
-        "say": builtin_say,
-        "info": builtin_info,
-        "past": builtin_past,
-        "osinfo": builtin_osinfo,
-        "export": builtin_export,
-    }
+    if name == "quit":
+        status = state.last_status
+        if rest:
+            try:
+                status = int(rest[0]) % 256
+            except ValueError:
+                print("pyosx: quit: numeric status required", file=__import__("sys").stderr)
+                return 2
+        state.exit_requested = True
+        state.exit_status = status
+        return status
 
-    function = builtins.get(command)
+    if name == "path":
+        print(os.getcwd())
+        return 0
 
-    if function is None:
-        return None
+    if name == "say":
+        print(" ".join(rest))
+        return 0
 
-    return function(operands, state)
+    if name == "info":
+        print("PyOsX built-ins:")
+        print("  go [DIR]   change directory")
+        print("  quit [N]   leave PyOsX")
+        print("  path       print current directory")
+        print("  say [TEXT] print text")
+        print("  info       show this help")
+        print("  past       show command history")
+        print("  osinfo     show course identification")
+        print("  export V   export a shell variable")
+        print("  jobs       list active background jobs")
+        print("External aliases: list, show, copy, move, del, newdir, newfile")
+        print("Pipeline operator: ->    Background operator: &")
+        return 0
+
+    if name == "past":
+        for number, command in enumerate(state.command_history, 1):
+            print(f"{number:4d}  {command}")
+        return 0
+
+    if name == "osinfo":
+        print("Systèmes d’Exploitation -- UIR/ESIN")
+        return 0
+
+    if name == "export":
+        if not rest:
+            env = state.get_exported_environment()
+            for key in sorted(state.exported_variables):
+                print(f'{key}="{env.get(key, "")}"')
+            return 0
+        for item in rest:
+            if "=" in item:
+                key, value = item.split("=", 1)
+                try:
+                    state.set_variable(key, value, export=True)
+                except ValueError as error:
+                    print(f"pyosx: export: {error}", file=__import__("sys").stderr)
+                    return 1
+            else:
+                try:
+                    state.export_variable(item)
+                except ValueError as error:
+                    print(f"pyosx: export: {error}", file=__import__("sys").stderr)
+                    return 1
+        return 0
+
+    if name == "jobs":
+        for pid, command in state.background_jobs.items():
+            print(f"[{pid}] Running  {command}")
+        for pid, command, status in state.completed_jobs:
+            print(f"[{pid}] Done ({status})  {command}")
+        return 0
+
+    return None
