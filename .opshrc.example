@@ -1,0 +1,3 @@
+# Copy these lines to ~/.opshrc to run them whenever PyOsX starts.
+export COURSE=OperatingSystems
+say Welcome to PyOsX

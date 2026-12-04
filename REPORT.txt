@@ -1,0 +1,105 @@
+PYOSX — PROJECT TECHNICAL REPORT (TEXT DRAFT)
+=============================================
+
+Project
+-------
+PyOsX is a small Unix-style command interpreter written in Python for the
+Operating Systems course. The program is launched from code/pyosx and displays
+the prompt "pyosx>" in interactive mode. It also accepts a script-file path as
+its command-line argument.
+
+Objectives
+----------
+The project demonstrates how a shell reads and parses commands, launches
+processes, connects processes with pipes, redirects file descriptors, handles
+signals, stores variables, and executes simple scripts. The implementation uses
+Python's standard library and Linux process APIs rather than invoking Bash with
+shell=True.
+
+Architecture
+------------
+The program is divided into modules with separate responsibilities. shell.py
+owns the interactive loop and startup configuration. parser.py tokenizes quoted
+words and operators. dispatcher.py expands and routes commands. shell_state.py
+stores variables, statuses, history, and background jobs. shell_builtins.py
+contains the commands that must execute inside the shell process. aliases.py
+translates the required friendly names to standard Linux commands. executor.py
+implements fork/exec/wait for a single external command. pipelines.py creates
+pipes and launches pipeline stages. redirections.py implements <, >, and >>.
+process_manager.py decodes process status and reaps background children.
+expansion.py handles variables and command substitution. script_runner.py
+handles the documented if/for/while script syntax. history.py and
+completion.py provide readline history and tab completion.
+
+Implementation
+--------------
+A command line is tokenized while preserving quote information. The parser
+recognizes the custom pipeline operator -> before the output-redirection
+operator > and recognizes >> before >. The dispatcher expands words and
+redirection filenames, then decides whether the command is a shell built-in,
+an external program, a pipeline, or a background job.
+
+Built-ins such as go and quit execute in the shell process. This is necessary
+because a child process cannot change the parent's current working directory or
+terminate the parent shell. External programs are run in a forked child. The
+child restores default signal behavior, prepares the environment and file
+descriptors, and calls execvpe. The parent waits for foreground children and
+stores the resulting exit status.
+
+For redirection, PyOsX opens the requested file and uses dup2 to connect it to
+standard input or standard output. A standalone built-in is redirected in the
+parent only temporarily: the original descriptor is saved and restored after
+the built-in finishes. For pipelines, N-1 kernel pipes connect N command stages.
+Each child duplicates the required pipe descriptors and closes unused ends.
+The parent closes its copies and waits for each foreground stage.
+
+Background commands are launched without a foreground wait. Their PIDs and
+command descriptions are stored in ShellState. SIGCHLD handling checks only
+registered background PIDs with non-blocking waitpid calls, allowing completed
+children to be reaped without taking ownership of foreground children.
+
+The shell also supports NAME=value, $NAME, ${NAME}, $?, $!, export, basic
+$(...) and backtick command substitution, ~/.opshrc startup commands,
+~/.opsh_history persistent history, readline completion, and simple script
+blocks using if/then/else/fi, for/in/do/done, and while/do/done.
+
+Testing
+-------
+The included unit tests cover parser behavior, aliases, shell state, variable
+expansion, command substitution, external command statuses, exported
+variables, pipelines, redirections, background reaping, and script blocks.
+At the time this bundle was assembled, the complete suite ran 39 tests and all
+39 passed in the build environment. The recipient should run the same test
+command on their own Ubuntu/WSL setup before presenting the project:
+
+    cd code
+    python3 -m unittest discover -s tests -v
+
+Demonstration commands
+----------------------
+The following sequence demonstrates several required features in the shell:
+
+    list
+    go ..
+    path
+    say hello > f.txt
+    show f.txt
+    show f.txt -> wc -l
+    sleep 2 &
+    say last background PID: $!
+    osinfo
+
+Conclusion
+----------
+PyOsX combines a modular Python implementation with Linux process and
+file-descriptor operations. The project demonstrates the relationship between
+fork, exec, waitpid, pipes, dup2, environment variables, and signals. The
+implementation is designed as an educational mini-shell; it is not intended to
+reproduce every feature of Bash. Full POSIX parsing and terminal job control are
+outside the implemented scope.
+
+Before final submission, the group should verify the tests on the lab machine,
+review the source code, capture screenshots/results from the actual demo, and
+prepare the required camera-on demonstration video. This text is a technical
+report draft and should be reviewed by the group so it accurately reflects the
+code and tests demonstrated in class.

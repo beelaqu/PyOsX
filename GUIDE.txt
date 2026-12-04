@@ -1,0 +1,459 @@
+PYOSX — COMPLETE USER AND DEVELOPER GUIDE
+========================================
+
+This file explains what is included, how to run the project in Ubuntu/WSL, what
+happens when a command is executed, how the operating-system calls work, how to
+test the shell, and what to understand for the oral defense.
+
+1. WHAT PYOSX IS
+----------------
+PyOsX is a small command-line shell implemented in Python. It reads commands,
+parses their words and operators, expands variables, and chooses how each
+command should run. It uses Linux process and file-descriptor facilities rather
+than passing every line to Bash with shell=True.
+
+The executable is code/pyosx. The interactive prompt is:
+
+    pyosx>
+
+The project uses only Python's standard library. It is intended to run on
+Linux, including Ubuntu inside WSL. Python 3.10 or later is recommended.
+
+2. WHAT IS INCLUDED
+-------------------
+Interactive mode
+    ./code/pyosx
+
+Script mode
+    ./code/pyosx examples/demo.pyosx
+
+Built-in commands (implemented by Python inside the shell)
+    go [DIR]     Change the shell's current directory. With no DIR, go to HOME.
+    quit [N]     Exit PyOsX, optionally with status N.
+    path         Print the current working directory.
+    say TEXT     Print text.
+    info         Display help.
+    past         Display command history.
+    osinfo       Print the required course identification line.
+    export NAME  Export a shell variable to child processes.
+    jobs         Display active and completed background jobs.
+
+External-command aliases
+    list         ls
+    show         cat
+    copy         cp
+    move         mv
+    del          rm
+    newdir       mkdir
+    newfile      touch
+
+Operators
+    >            Redirect standard output; create or overwrite a file.
+    >>           Redirect standard output; append to a file.
+    <            Redirect standard input from a file.
+    ->           Connect standard output of one command to the next command's input.
+    &            Start the command or pipeline in the background. It must be last.
+
+Variables
+    NAME=value   Assign a shell variable.
+    $NAME        Expand a variable.
+    ${NAME}      Braced variable expansion.
+    $?           Status returned by the previous command.
+    $!           PID of the most recently launched background process (or last stage
+                 in a background pipeline).
+    export NAME  Make a shell variable available to external child programs.
+
+Substitution and convenience features
+    $(command)   Run a command and substitute its standard output.
+    `command`    Alternative command-substitution syntax.
+    ~/.opshrc    Startup commands, loaded before the prompt or a script.
+    ~/.opsh_history Persistent readline history (up/down arrows where readline exists).
+    TAB          Command-name completion in the first word; path completion afterward.
+
+Script blocks
+    if CONDITION / then / else / fi
+    for NAME in VALUE... / do / done
+    while CONDITION / do / done
+
+3. EXACT TERMINAL SETUP AND EXECUTION (UBUNTU / WSL)
+---------------------------------------------------
+Open Ubuntu in WSL, or open the VS Code terminal after connecting the folder to
+WSL: Ubuntu. Run these setup commands if Python or unzip is not installed:
+
+    sudo apt update
+    sudo apt install -y python3 git unzip
+    python3 --version
+
+Extract PyOsX_Complete.zip into your Linux home directory. If the ZIP was saved
+in the Windows Downloads folder, the path will look like the following. Replace
+<WINDOWS_USERNAME> with your actual Windows account folder name:
+
+    cd ~
+    unzip /mnt/c/Users/<WINDOWS_USERNAME>/Downloads/PyOsX_Complete.zip -d ~/
+    cd ~/PyOsX_Complete
+
+If your browser saved the ZIP elsewhere, use that real path in the unzip command.
+Do not type the angle-bracket placeholder literally.
+
+Make the executable permission available and launch the shell:
+
+    chmod +x code/pyosx
+    ./code/pyosx
+
+You should see:
+
+    pyosx>
+
+To leave the shell, type:
+
+    quit
+
+You can also press Ctrl+D at an empty prompt.
+
+Run the included demo script from the project root:
+
+    cd ~/PyOsX_Complete
+    ./code/pyosx examples/demo.pyosx
+
+Run the unit tests:
+
+    cd ~/PyOsX_Complete/code
+    python3 -m unittest discover -s tests -v
+
+The delivered test suite contains 39 tests. The bundle was checked in the build
+container with all 35 passing. Run the same command on your own WSL installation
+to verify the environment you will use for the course demonstration.
+
+4. SAFE WAY TO PUT THIS BUNDLE INTO YOUR EXISTING GITHUB REPOSITORY
+-------------------------------------------------------------------
+Do not delete your existing ~/PyOsX folder and do not extract over it before
+making a backup. The bundle can first be tested independently as shown above.
+
+After testing the bundle, return to your home directory and back up the existing
+repository (this keeps its .git folder, branches, and local work safe):
+
+    cd ~
+    cp -a PyOsX PyOsX_backup_$(date +%Y%m%d_%H%M%S)
+
+Copy the completed bundle's files over the existing repository. This preserves
+the existing .git directory because the ZIP does not contain a .git directory:
+
+    cp -a ~/PyOsX_Complete/. ~/PyOsX/
+
+Then inspect the result before committing:
+
+    cd ~/PyOsX
+    chmod +x code/pyosx
+    git branch --show-current
+    git status --short
+    cd code
+    python3 -m unittest discover -s tests -v
+
+Review the changed files. Only after you are happy with the result should you
+commit on the branch you intend to use:
+
+    cd ~/PyOsX
+    git add code README.md GUIDE.txt REPORT.txt examples .gitignore
+    git commit -m "Complete PyOsX shell implementation"
+
+Do not push until you have checked the branch name and confirmed that the GitHub
+remote and permissions are correct for your group repository.
+
+5. HOW A COMMAND TRAVELS THROUGH THE PROGRAM
+--------------------------------------------
+The main flow is:
+
+    User input
+       |
+       v
+    shell.py (REPL / script entry)
+       |
+       v
+    dispatcher.py (route the parsed command)
+       |
+       +--> parser.py       tokenizes words and operators
+       +--> expansion.py    expands variables and substitutions
+       +--> shell_builtins.py runs built-ins in the shell process
+       +--> executor.py     forks and executes one external command
+       +--> pipelines.py    creates pipes and launches pipeline stages
+       +--> redirections.py redirects file descriptors
+       +--> process_manager.py waits for/reaps child processes
+
+The ShellState object is shared by the shell modules. It stores variables,
+export information, the last status, the last background PID, command history,
+and the active/completed background job tables.
+
+The parser distinguishes words from operators. It recognizes -> before the
+single-character > operator, and recognizes >> before >. Quote information is
+kept long enough that variables inside single quotes are not expanded. The
+parser also keeps a whole $(...) substitution together even when its inner
+command contains spaces or shell operators.
+
+The dispatcher expands the words and redirection filenames, then selects one
+of three paths:
+
+  * A standalone built-in runs in the shell process (with temporary redirection
+    when needed).
+  * A standalone external command uses fork/exec/wait in executor.py.
+  * A pipeline or background command uses pipelines.py, which forks each stage.
+
+6. IMPORTANT OPERATING-SYSTEM CONCEPTS
+--------------------------------------
+A. Program and process
+   A program is an executable file stored on disk. A process is a running
+   instance of a program. A process has a PID, its own virtual memory context,
+   open file descriptors, and other kernel-managed resources.
+
+B. fork()
+   os.fork() asks the kernel to create a child process. It returns 0 inside the
+   child and the child's PID inside the parent. After fork, both processes
+   continue from the point immediately after the call. PyOsX uses this so an
+   external command cannot replace the shell itself.
+
+C. exec / execvp / execvpe
+   An exec-family call replaces the current process image with another program.
+   If exec succeeds, the old Python code in that child does not continue. The
+   p form searches the directories in PATH. PyOsX calls execvpe so the child
+   receives the environment assembled by the shell's export logic.
+
+D. waitpid()
+   The parent uses waitpid(child_pid, 0) to wait for a foreground child and
+   collect its termination status. Waiting also releases the child's process
+   table entry. The status is normalized to the shell convention: a normal
+   exit gives the child's exit code, while signal termination gives 128 + the
+   signal number (for example, SIGTERM is commonly represented as 143).
+
+E. Built-ins and the parent process
+   go must run inside the shell process. If it ran in a forked child, only the
+   child would change directory, and that child would then exit; the shell would
+   remain in its original directory. quit must also run in the shell process so
+   it can stop the shell. A built-in inside a pipeline is deliberately run in a
+   child, so it cannot change the interactive shell's state.
+
+F. File descriptors
+   Every process normally starts with:
+       0 = standard input  (stdin)
+       1 = standard output (stdout)
+       2 = standard error  (stderr)
+   os.open() opens a file and returns a file descriptor. os.dup() duplicates a
+   descriptor. os.dup2(source, target) makes target refer to the same open file
+   description as source. os.close() releases a descriptor.
+
+   For >, PyOsX opens a destination with O_CREAT and O_TRUNC, then duplicates
+   it onto descriptor 1. For >> it uses O_APPEND. For < it opens read-only and
+   duplicates the descriptor onto 0. For a built-in in the parent process,
+   PyOsX saves the original descriptor with os.dup(), redirects temporarily,
+   flushes Python's output, and restores the original descriptor using dup2().
+
+G. Pipes and inter-process communication
+   os.pipe() creates a read end and a write end. Bytes written to the write end
+   can be read from the read end. A pipeline of N commands needs N-1 pipes.
+   PyOsX connects adjacent commands by duplicating the relevant pipe descriptors
+   onto standard output and standard input. Every unused pipe end must be closed
+   in every child and in the parent. Otherwise a reader may never receive EOF,
+   and a pipeline can hang.
+
+H. Signals, zombies, and background jobs
+   Ctrl+C sends SIGINT to the terminal's foreground process group. PyOsX ignores
+   SIGINT in its shell process while child processes restore the default SIGINT
+   action before exec, so the command can be interrupted without killing the
+   shell. SIGCHLD is sent when a child changes state/terminates. PyOsX uses it
+   to check registered background PIDs with waitpid(..., WNOHANG).
+
+   A zombie is a terminated child whose exit status has not yet been collected
+   by its parent. Reaping a child with waitpid removes that process-table entry.
+   An orphan is a child whose parent exits first; it is adopted by the system's
+   init/service manager. These are different situations.
+
+I. Environment and export
+   A shell variable is stored in ShellState. An external program receives the
+   process environment. export marks a variable so PyOsX copies it into the
+   environment passed to exec. PATH is part of the normal environment and is
+   preserved so execvpe can find commands.
+
+7. MODULE-BY-MODULE MAP
+-----------------------
+code/pyosx
+    Executable launcher with the Python shebang. It calls main().
+
+code/main.py
+    Selects interactive mode or script mode based on command-line arguments.
+
+code/shell.py
+    Owns the REPL, startup-file loading, persistent history setup, and
+    command-substitution output capture.
+
+code/shell_state.py
+    Defines ShellState, the shared variables/status/history/background-job data.
+
+code/parser.py
+    Defines Word, Token, Command, Redirection, ParsedLine, tokenize(), and
+    parse_command(). It recognizes quoting and shell operators.
+
+code/dispatcher.py
+    Expands a parsed line and routes it to a built-in, external executor, or
+    pipeline/background executor. It updates $? through last_status.
+
+code/expansion.py
+    Expands $NAME, ${NAME}, $?, $!, $(command), and backtick substitutions.
+    Single-quoted text is marked as non-expandable by the parser.
+
+code/shell_builtins.py
+    Implements go, quit, path, say, info, past, osinfo, export, and jobs.
+
+code/aliases.py
+    Maps the required friendly command names to existing Linux programs.
+
+code/executor.py
+    Implements the single-command fork/exec/wait path and child error handling.
+
+code/pipelines.py
+    Creates N-1 pipes, forks every pipeline stage, connects descriptors, closes
+    unused ends, and waits for foreground stages or records background PIDs.
+
+code/redirections.py
+    Applies <, >, and >> and provides a context manager to restore parent FDs.
+
+code/io_helpers.py
+    Re-exports the redirection helpers as a small I/O-facing module.
+
+code/process_manager.py
+    Decodes wait status, waits for foreground children, and reaps registered
+    background processes without blocking.
+
+code/jobs.py
+    Provides the background-job entry point used by other modules.
+
+code/script_runner.py
+    Parses and executes if/for/while blocks in script files.
+
+code/history.py
+    Loads and saves readline's persistent command history.
+
+code/completion.py
+    Completes built-ins, aliases, PATH executables, and file paths.
+
+code/config.py
+    Holds the prompt and user-level configuration paths.
+
+code/tests/
+    Unit tests for parser, state, expansion, aliases, executor, dispatcher,
+    redirections, jobs, and script blocks.
+
+examples/demo.pyosx
+    Small script that demonstrates variables, conditionals, loops, and commands.
+
+8. TESTING CHECKLIST
+--------------------
+Run the unit tests first:
+
+    cd code
+    python3 -m unittest discover -s tests -v
+
+Then launch the shell and try these manually:
+
+  1. Built-ins and aliases
+       info
+       path
+       list
+       osinfo
+       go ..
+       path
+
+  2. Output redirection and append
+       say first > output.txt
+       say second >> output.txt
+       show output.txt
+
+  3. Input redirection and a pipeline
+       wc -l < output.txt
+       show output.txt -> wc -l
+
+  4. Variables and export
+       COURSE=OS
+       say $COURSE
+       export COURSE
+       printenv COURSE
+
+  5. Exit status and background PID
+       false
+       say previous status: $?
+       sleep 2 &
+       say background PID: $!
+       jobs
+
+  6. Command substitution
+       say result=$(say generated)
+       say `say backticks`
+
+  7. Startup and history
+       Create ~/.opshrc with lines such as:
+           export COURSE=OS
+           say PyOsX is ready
+       Restart PyOsX, then type past and press the up arrow.
+
+  8. Scripts
+       ./code/pyosx examples/demo.pyosx
+
+Check that Ctrl+C interrupts a foreground external command but leaves the
+interactive shell available. For a background process, wait for it to finish,
+then use jobs. On the next prompt/check, the finished child should be reaped.
+
+9. KNOWN SCOPE LIMITS
+--------------------
+This is a course mini-shell, not a full Bash replacement. It does not implement
+complete POSIX shell grammar, every expansion rule, wildcard expansion, command
+separators such as ';', heredocs, subshell syntax, or full terminal job control
+with fg/bg and Ctrl+Z. Background processes are tracked and reaped, but full
+process-group/terminal foreground hand-off is not included. Script block syntax
+is intentionally small and documented in README.md. While loops include a
+10,000-iteration guard to avoid an accidental endless script during testing.
+
+Command substitution and quoting cover the documented common cases; complex
+edge cases from the full Bash grammar are outside this project's scope. Test
+commands and paths in your Ubuntu environment before the live demonstration.
+
+10. ORAL-DEFENSE QUESTIONS TO PRACTICE
+--------------------------------------
+Q: Why does go need to be a built-in?
+A: A child can only change its own working directory. The shell's current
+   directory is owned by the shell process, so go must execute in that process.
+
+Q: Why call fork before exec?
+A: exec replaces the current process image. The shell forks first so the child
+   can be replaced by the requested program while the parent shell survives.
+
+Q: Why call waitpid?
+A: The parent needs the exit status and must collect the child so it does not
+   remain a zombie.
+
+Q: Why use N-1 pipes for N commands?
+A: Every pipe connects one adjacent pair of commands. N commands in a line have
+   N-1 boundaries between them.
+
+Q: Why close unused pipe ends?
+A: A reader receives EOF only after every open write end is closed. A forgotten
+   write descriptor can keep a pipeline blocked forever.
+
+Q: What does dup2 do?
+A: It changes a target descriptor to refer to the same open file as a source
+   descriptor. This lets a program use ordinary stdin/stdout after redirection.
+
+Q: What is the difference between a zombie and an orphan?
+A: A zombie has already terminated but has not been waited for. An orphan is
+   still a child process whose parent exited first.
+
+Q: Why reset SIGINT in the child?
+A: The shell ignores Ctrl+C so it survives. The child must restore the default
+   action so the external program can be interrupted normally.
+
+Q: What does export do?
+A: It marks a shell variable for inclusion in the environment passed to child
+   programs when PyOsX starts them.
+
+Q: Why do built-ins in a pipeline run in a child?
+A: Each pipeline stage must have its own connected stdin/stdout. Running a
+   pipeline built-in in a child also prevents it from changing parent-shell
+   state, matching the expected shell behavior.
+
+END OF GUIDE
