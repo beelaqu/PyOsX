@@ -1,4 +1,5 @@
-# PyOsX — Python mini-shell
+# PyOsX
+    Python mini-shell
 
 PyOsX is a small Unix-style shell written in Python for the Operating Systems course. It runs on Linux and Ubuntu under WSL and uses only Python's standard library.
 
